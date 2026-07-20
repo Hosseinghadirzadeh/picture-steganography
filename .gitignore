@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.spec
+.exe-build-env/
+build/
+dist/
+work/
+*_secret.png
+*_share.zip
+.idea/
+.vscode/
