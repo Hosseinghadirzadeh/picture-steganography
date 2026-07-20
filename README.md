@@ -1,8 +1,8 @@
 # Picture Steganography
 
-A small Windows desktop application for hiding UTF-8 text inside an image and
-reading it later. The interface starts with two clear choices: write information
-into a picture, or read information from an encoded picture.
+A Windows desktop and Android application for hiding UTF-8 text inside an image
+and reading it later. Both interfaces start with two clear choices: write
+information into a picture, or read information from an encoded picture.
 
 > [!IMPORTANT]
 > Steganography hides the existence of a message; it does **not** encrypt it.
@@ -20,12 +20,16 @@ into a picture, or read information from an encoded picture.
 - Reads both encoded PNG images and the safe sharing ZIP package.
 - Remains compatible with pictures created by earlier versions of this app.
 - Includes an isolated Windows EXE build script.
+- Includes a touch-friendly Android interface using the system document picker.
+- Builds an installable Android APK through GitHub Actions without installing
+  Android tools on your PC.
 
 ## Requirements
 
 - Python 3.10 or newer for running the source application.
 - Pillow 10 or newer.
-- Windows is required for `build_exe.bat`.
+- Windows is required for uild_exe.bat.
+- The Android APK is built on Linux automatically by GitHub Actions.
 
 ## Run from source
 
@@ -66,6 +70,45 @@ Photo or Gallery workflow. The ZIP preserves the original PNG bytes exactly.
 No image steganography method can survive every possible edit. Cropping,
 resizing, screenshots, filters, format conversion, or deliberate modification
 can still destroy hidden information.
+
+## Android APK
+
+The Android version is implemented in `main.py` with Kivy. It uses the same
+`steg_core.py` engine and data format as the Windows application, so encoded PNG
+and ZIP files are compatible between both versions.
+
+The app uses Android's system document picker to open and save files. It does not
+request broad access to the phone's storage.
+
+### Build the APK with GitHub Actions
+
+After these files are uploaded to GitHub:
+
+1. Open the repository's **Actions** tab.
+2. Select **Build Android APK**.
+3. Select **Run workflow**, then confirm **Run workflow**.
+4. Wait for the build to finish. The first build can take 20-40 minutes.
+5. Open the completed workflow run.
+6. Under **Artifacts**, download **PictureSteganography-Android-APK**.
+7. Extract the downloaded ZIP and copy the `.apk` file to the Android phone.
+8. Open the APK on the phone and allow installation from that browser or file
+   manager when Android asks.
+
+The workflow creates a debug-signed APK suitable for direct installation and
+testing. Publishing through Google Play requires a separately signed release AAB.
+The cloud build follows Buildozer's Android packaging process, so the large
+Android SDK and NDK downloads stay on GitHub's build machine instead of your PC.
+
+### Optional local Android build
+
+Buildozer's Android toolchain requires Linux or macOS. On Windows, use WSL or the
+included GitHub Actions workflow. From a supported environment, run:
+
+```bash
+buildozer android debug
+```
+
+The resulting APK is placed in the `bin` directory.
 
 ## Build the Windows EXE
 
