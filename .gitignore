@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 *.spec
+!buildozer.spec
 .exe-build-env/
 build/
 dist/
@@ -9,3 +10,9 @@ work/
 *_share.zip
 .idea/
 .vscode/
+# Android build output
+.buildozer/
+bin/
+*.apk
+*.aab
+.android-test-env/

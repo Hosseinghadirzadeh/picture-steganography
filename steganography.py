@@ -1,29 +1,27 @@
-"""Hide and read UTF-8 text in images using LSB steganography.
-
-Run this file with:
-    python steganography.py
-
-Pillow is required:
-    python -m pip install Pillow
-"""
+"""Windows interface for Picture Steganography."""
 
 from __future__ import annotations
 
-import struct
 import tkinter as tk
-import zlib
-from io import BytesIO
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
-from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
-from PIL import Image, UnidentifiedImageError
+from PIL import UnidentifiedImageError
+
+from steg_core import (
+    ENCRYPTION_NONE,
+    ENCRYPTION_OPTIONS,
+    PasswordRequiredError,
+    SteganographyError,
+    capacity_in_bytes,
+    create_share_archive,
+    encryption_type_for_file,
+    hide_message,
+    read_message,
+)
 
 
-MAGIC = b"STEGv1"
-HEADER_FORMAT = ">6sII"  # signature, data length, CRC32 checksum
-HEADER_SIZE = struct.calcsize(HEADER_FORMAT)
 SUPPORTED_INPUTS = [
     ("Image files", "*.png *.jpg *.jpeg *.bmp *.tif *.tiff *.webp"),
     ("PNG files", "*.png"),
@@ -37,169 +35,42 @@ READABLE_INPUTS = [
 ]
 
 
-class SteganographyError(Exception):
-    """Raised when a message cannot be hidden or read."""
-
-
-def _bytes_to_bits(data: bytes):
-    """Yield each bit in data, most-significant bit first."""
-    for byte in data:
-        for shift in range(7, -1, -1):
-            yield (byte >> shift) & 1
-
-
-def _read_bytes_from_channels(channels: bytes, byte_count: int) -> bytes:
-    """Read byte_count bytes from the least-significant RGB bits."""
-    required_bits = byte_count * 8
-    if required_bits > len(channels):
-        raise SteganographyError("The image is too small to contain this data.")
-
-    result = bytearray()
-    for start in range(0, required_bits, 8):
-        value = 0
-        for channel in channels[start : start + 8]:
-            value = (value << 1) | (channel & 1)
-        result.append(value)
-    return bytes(result)
-
-
-def capacity_in_bytes(image_path: str | Path) -> int:
-    """Return the maximum UTF-8 payload size for an image."""
-    with Image.open(image_path) as source:
-        pixel_count = source.width * source.height
-    return max(0, (pixel_count * 3 // 8) - HEADER_SIZE)
-
-
-def hide_message(
-    input_path: str | Path, output_path: str | Path, message: str
-) -> None:
-    """Hide message in input_path and save a lossless PNG."""
-    message_bytes = message.encode("utf-8")
-    checksum = zlib.crc32(message_bytes) & 0xFFFFFFFF
-    header = struct.pack(HEADER_FORMAT, MAGIC, len(message_bytes), checksum)
-    payload = header + message_bytes
-
-    with Image.open(input_path) as source:
-        rgba_image = source.convert("RGBA")
-
-    available_bits = rgba_image.width * rgba_image.height * 3
-    required_bits = len(payload) * 8
-    if required_bits > available_bits:
-        maximum = max(0, available_bits // 8 - HEADER_SIZE)
-        raise SteganographyError(
-            f"The message needs {len(message_bytes):,} bytes, but this image can "
-            f"hold only {maximum:,} bytes. Choose a larger image or a shorter message."
-        )
-
-    rgb_image = rgba_image.convert("RGB")
-    channels = bytearray(rgb_image.tobytes())
-    for index, bit in enumerate(_bytes_to_bits(payload)):
-        channels[index] = (channels[index] & 0xFE) | bit
-
-    encoded_rgb = Image.frombytes("RGB", rgba_image.size, bytes(channels))
-    encoded_image = encoded_rgb.convert("RGBA")
-    encoded_image.putalpha(rgba_image.getchannel("A"))
-
-    # PNG is required: lossy formats such as JPEG destroy the hidden message.
-    encoded_image.save(output_path, format="PNG", optimize=True)
-
-
-def create_share_archive(
-    encoded_image_path: str | Path, archive_path: str | Path
-) -> None:
-    """Put the encoded PNG in a lossless package for safe file sharing."""
-    encoded_path = Path(encoded_image_path)
-    instructions = (
-        "Send this ZIP as a File or Document, not as a photo.\n"
-        "Open it directly with Picture Steganography to read the hidden information.\n"
-        "The ZIP prevents social-media image compression from changing the PNG.\n"
-    )
-    with ZipFile(archive_path, "w", compression=ZIP_DEFLATED) as archive:
-        archive.write(encoded_path, arcname=encoded_path.name)
-        archive.writestr("HOW_TO_SHARE.txt", instructions)
-
-
-def _decode_channels(channels: bytes) -> str:
-    """Validate and decode a message from RGB channel bytes."""
-    header = _read_bytes_from_channels(channels, HEADER_SIZE)
-    signature, data_length, expected_checksum = struct.unpack(HEADER_FORMAT, header)
-
-    if signature != MAGIC:
-        raise SteganographyError(
-            "No message created by this program was found in that picture."
-        )
-
-    maximum = max(0, len(channels) // 8 - HEADER_SIZE)
-    if data_length > maximum:
-        raise SteganographyError("The hidden data is incomplete or damaged.")
-
-    complete_data = _read_bytes_from_channels(channels, HEADER_SIZE + data_length)
-    message_bytes = complete_data[HEADER_SIZE:]
-    actual_checksum = zlib.crc32(message_bytes) & 0xFFFFFFFF
-    if actual_checksum != expected_checksum:
-        raise SteganographyError("The hidden data is damaged or has been changed.")
-
-    try:
-        return message_bytes.decode("utf-8")
-    except UnicodeDecodeError as error:
-        raise SteganographyError("The hidden message is not valid UTF-8 text.") from error
-
-
-def read_message(image_path: str | Path) -> str:
-    """Read hidden information from an encoded picture or safe ZIP package."""
-    path = Path(image_path)
-
-    if path.suffix.lower() == ".zip":
-        try:
-            with ZipFile(path, "r") as archive:
-                pictures = [
-                    item
-                    for item in archive.infolist()
-                    if not item.is_dir() and Path(item.filename).suffix.lower() == ".png"
-                ]
-                if not pictures:
-                    raise SteganographyError(
-                        "This ZIP does not contain an encoded PNG picture."
-                    )
-
-                picture = pictures[0]
-                if picture.file_size > 150 * 1024 * 1024:
-                    raise SteganographyError(
-                        "The encoded picture in this ZIP is unexpectedly large."
-                    )
-                image_bytes = archive.read(picture)
-        except BadZipFile as error:
-            raise SteganographyError("The selected ZIP file is damaged.") from error
-
-        try:
-            with Image.open(BytesIO(image_bytes)) as source:
-                channels = source.convert("RGB").tobytes()
-        except (OSError, UnidentifiedImageError) as error:
-            raise SteganographyError(
-                "The ZIP does not contain a readable encoded picture."
-            ) from error
-    else:
-        with Image.open(path) as source:
-            channels = source.convert("RGB").tobytes()
-
-    return _decode_channels(channels)
-
 class SteganographyApp:
-    """Desktop interface exposing the two requested operations."""
+    """Desktop interface for encrypted, keyed image steganography."""
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         root.title("Picture Steganography")
-        root.geometry("650x410")
-        root.minsize(520, 330)
+        root.geometry("720x610")
+        root.minsize(620, 520)
+        root.report_callback_exception = self.report_callback_exception
 
         self.page = tk.Frame(root, padx=24, pady=24)
         self.page.pack(fill="both", expand=True)
         self.message_box: ScrolledText | None = None
+        self.capacity_label: tk.Label | None = None
+        self.password_entry: ttk.Entry | None = None
+        self.confirm_entry: ttk.Entry | None = None
+        self.operation_in_progress = False
+
+        self.encryption_values = dict(ENCRYPTION_OPTIONS)
+        self.encryption_choice = tk.StringVar(value=ENCRYPTION_OPTIONS[0][0])
+        self.password_value = tk.StringVar()
+        self.confirm_value = tk.StringVar()
+        self.show_password_value = tk.BooleanVar(value=False)
         self.show_menu()
 
+    def report_callback_exception(self, exc_type, value, traceback) -> None:
+        """Turn unexpected Tk callback failures into a readable error dialog."""
+        self.operation_in_progress = False
+        self.root.configure(cursor="")
+        messagebox.showerror(
+            "Unexpected error",
+            f"The operation could not be completed.\n\n{value}",
+            parent=self.root,
+        )
+
     def clear_page(self) -> None:
-        """Remove every widget from the current page."""
         for widget in self.page.winfo_children():
             widget.destroy()
 
@@ -213,15 +84,18 @@ class SteganographyApp:
             self.page,
             text=description,
             font=("Segoe UI", 10),
-            wraplength=590,
+            wraplength=650,
             justify="left",
             pady=10,
         ).pack(anchor="w")
 
     def show_menu(self) -> None:
-        """First page: show only the two requested choices."""
+        """Opening page with the two main actions and memorial line."""
         self.clear_page()
         self.message_box = None
+        self.capacity_label = None
+        self.operation_in_progress = False
+        self.root.configure(cursor="")
         self.add_heading(
             "Picture Steganography",
             "Choose one option. For social media, use the safe ZIP package created by option 1.",
@@ -246,29 +120,38 @@ class SteganographyApp:
             anchor="w",
         ).pack(fill="x")
 
+        tk.Label(
+            self.page,
+            text="In the Remember of Ali Karraby",
+            font=("Segoe UI", 10, "italic"),
+            fg="#666666",
+        ).pack(side="bottom", pady=(24, 0))
+
     def choose_picture_to_hide(self) -> None:
-        """Ask for the carrier picture before asking for the message."""
-        input_path = filedialog.askopenfilename(
-            title="Choose the original picture", filetypes=SUPPORTED_INPUTS
-        )
+        try:
+            input_path = filedialog.askopenfilename(
+                title="Choose the original picture", filetypes=SUPPORTED_INPUTS
+            )
+        except tk.TclError as error:
+            messagebox.showerror("Could not open file chooser", str(error))
+            return
         if not input_path:
             return
 
         try:
-            maximum = capacity_in_bytes(input_path)
-        except (OSError, UnidentifiedImageError) as error:
+            capacity_in_bytes(input_path)
+        except (OSError, UnidentifiedImageError, SteganographyError) as error:
             messagebox.showerror("Could not open picture", str(error))
             return
 
-        self.show_message_entry(input_path, maximum)
+        self.show_message_entry(input_path)
 
-    def show_message_entry(self, input_path: str, maximum: int) -> None:
-        """Second write page: collect the message after a picture is selected."""
+    def show_message_entry(self, input_path: str) -> None:
         self.clear_page()
         self.add_heading(
             "Write information",
-            "Type the information to hide, then press Enter. "
-            "Use Shift+Enter if you need a new line.",
+            "Choose an encryption profile, type the information, then press Enter. "
+            "Use Shift+Enter for a new line.",
         )
 
         tk.Label(
@@ -277,16 +160,58 @@ class SteganographyApp:
             font=("Segoe UI", 9, "bold"),
             anchor="w",
         ).pack(fill="x")
-        tk.Label(
+        self.capacity_label = tk.Label(
             self.page,
-            text=f"Maximum message size: {maximum:,} UTF-8 bytes",
             font=("Segoe UI", 9),
             fg="#555555",
             anchor="w",
-        ).pack(fill="x", pady=(2, 8))
+        )
+        self.capacity_label.pack(fill="x", pady=(2, 8))
+
+        security = ttk.LabelFrame(self.page, text="Encryption", padding=10)
+        security.pack(fill="x", pady=(0, 10))
+        ttk.Label(security, text="Type:").grid(row=0, column=0, sticky="w")
+        selector = ttk.Combobox(
+            security,
+            textvariable=self.encryption_choice,
+            values=[label for label, _value in ENCRYPTION_OPTIONS],
+            state="readonly",
+            width=34,
+        )
+        selector.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(8, 0))
+        selector.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self.update_encryption_controls(input_path),
+        )
+
+        ttk.Label(security, text="Password:").grid(
+            row=1, column=0, sticky="w", pady=(8, 0)
+        )
+        self.password_entry = ttk.Entry(
+            security, textvariable=self.password_value, show="•"
+        )
+        self.password_entry.grid(
+            row=1, column=1, sticky="ew", padx=(8, 6), pady=(8, 0)
+        )
+        ttk.Label(security, text="Confirm:").grid(
+            row=2, column=0, sticky="w", pady=(6, 0)
+        )
+        self.confirm_entry = ttk.Entry(
+            security, textvariable=self.confirm_value, show="•"
+        )
+        self.confirm_entry.grid(
+            row=2, column=1, sticky="ew", padx=(8, 6), pady=(6, 0)
+        )
+        ttk.Checkbutton(
+            security,
+            text="Show",
+            variable=self.show_password_value,
+            command=self.toggle_password_visibility,
+        ).grid(row=1, column=2, rowspan=2, sticky="w")
+        security.columnconfigure(1, weight=1)
 
         self.message_box = ScrolledText(
-            self.page, wrap="word", height=8, font=("Segoe UI", 11)
+            self.page, wrap="word", height=7, font=("Segoe UI", 11)
         )
         self.message_box.pack(fill="both", expand=True)
         self.message_box.bind(
@@ -314,50 +239,111 @@ class SteganographyApp:
             pady=7,
         ).pack(side="right")
 
+        self.update_encryption_controls(input_path)
+
+    def selected_encryption_type(self) -> str:
+        return self.encryption_values.get(
+            self.encryption_choice.get(), ENCRYPTION_NONE
+        )
+
+    def update_encryption_controls(self, input_path: str) -> None:
+        encryption_type = self.selected_encryption_type()
+        encrypted = encryption_type != ENCRYPTION_NONE
+        state = "normal" if encrypted else "disabled"
+        if self.password_entry is not None:
+            self.password_entry.configure(state=state)
+        if self.confirm_entry is not None:
+            self.confirm_entry.configure(state=state)
+        if not encrypted:
+            self.password_value.set("")
+            self.confirm_value.set("")
+
+        if self.capacity_label is not None:
+            try:
+                maximum = capacity_in_bytes(input_path, encryption_type)
+                self.capacity_label.configure(
+                    text=f"Maximum message size: {maximum:,} UTF-8 bytes"
+                )
+            except (OSError, SteganographyError) as error:
+                self.capacity_label.configure(text=f"Capacity unavailable: {error}")
+
+    def toggle_password_visibility(self) -> None:
+        marker = "" if self.show_password_value.get() else "•"
+        if self.password_entry is not None:
+            self.password_entry.configure(show=marker)
+        if self.confirm_entry is not None:
+            self.confirm_entry.configure(show=marker)
+
     def insert_new_line(self, _event: tk.Event) -> str:
         if self.message_box is not None:
             self.message_box.insert("insert", "\n")
         return "break"
 
     def save_hidden_picture(self, input_path: str) -> str:
-        """Save when Enter or the save button is pressed."""
-        if self.message_box is None:
+        if self.operation_in_progress or self.message_box is None:
             return "break"
+
         message = self.message_box.get("1.0", "end-1c")
         if not message.strip():
             messagebox.showwarning("No information", "Type some information first.")
             return "break"
 
+        encryption_type = self.selected_encryption_type()
+        password = self.password_value.get()
+        if encryption_type != ENCRYPTION_NONE:
+            if len(password) < 8:
+                messagebox.showwarning(
+                    "Password too short",
+                    "Use a password with at least 8 characters.",
+                )
+                return "break"
+            if password != self.confirm_value.get():
+                messagebox.showwarning(
+                    "Passwords do not match",
+                    "Enter the same password in both password boxes.",
+                )
+                return "break"
+
         default_name = f"{Path(input_path).stem}_secret.png"
-        output_path = filedialog.asksaveasfilename(
-            title="Save the picture containing the hidden information",
-            defaultextension=".png",
-            initialfile=default_name,
-            filetypes=[("PNG image", "*.png")],
-        )
+        try:
+            output_path = filedialog.asksaveasfilename(
+                title="Save the picture containing the hidden information",
+                defaultextension=".png",
+                initialfile=default_name,
+                filetypes=[("PNG image", "*.png")],
+            )
+        except tk.TclError as error:
+            messagebox.showerror("Could not open save dialog", str(error))
+            return "break"
         if not output_path:
             return "break"
 
-        # Enforce a lossless extension even if another one was typed.
         output_path = str(Path(output_path).with_suffix(".png"))
+        self.operation_in_progress = True
+        self.root.configure(cursor="wait")
+        self.root.update_idletasks()
         try:
-            hide_message(input_path, output_path, message)
+            hide_message(
+                input_path,
+                output_path,
+                message,
+                encryption_type=encryption_type,
+                password=password,
+            )
+            output = Path(output_path)
+            archive_path = output.with_name(f"{output.stem}_share.zip")
+            create_share_archive(output, archive_path)
         except (OSError, UnidentifiedImageError, SteganographyError) as error:
             messagebox.showerror("Could not hide information", str(error))
             return "break"
-
-        output = Path(output_path)
-        archive_path = output.with_name(f"{output.stem}_share.zip")
-        try:
-            create_share_archive(output, archive_path)
-        except OSError as error:
-            messagebox.showwarning(
-                "Safe sharing package failed",
-                f"The encoded PNG was saved, but its ZIP package could not be created:\n"
-                f"{error}\n\nPNG location:\n{output}",
+        except Exception as error:
+            messagebox.showerror(
+                "Unexpected error", f"The files could not be created.\n\n{error}"
             )
-            self.show_menu()
             return "break"
+        finally:
+            self.operation_in_progress = False
+            self.root.configure(cursor="")
 
         messagebox.showinfo(
             "Finished",
@@ -365,24 +351,47 @@ class SteganographyApp:
             f"Encoded picture:\n{output}\n\n"
             f"Safe sharing file:\n{archive_path}\n\n"
             "For social media, send the ZIP as a File or Document. "
-            "Do not send the PNG using the normal Photo option.",
+            "If encryption was used, share the password separately.",
         )
         self.show_menu()
         return "break"
 
     def choose_picture_to_read(self) -> None:
-        """Ask for a picture immediately, then show its hidden message."""
-        image_path = filedialog.askopenfilename(
-            title="Choose an encoded picture or safe sharing ZIP",
-            filetypes=READABLE_INPUTS,
-        )
+        try:
+            image_path = filedialog.askopenfilename(
+                title="Choose an encoded picture or safe sharing ZIP",
+                filetypes=READABLE_INPUTS,
+            )
+        except tk.TclError as error:
+            messagebox.showerror("Could not open file chooser", str(error))
+            return
         if not image_path:
             return
 
         try:
-            message = read_message(image_path)
+            encryption_type = encryption_type_for_file(image_path)
+            password = ""
+            if encryption_type != ENCRYPTION_NONE:
+                entered = simpledialog.askstring(
+                    "Encrypted message",
+                    "Enter the password for this picture:",
+                    show="•",
+                    parent=self.root,
+                )
+                if entered is None:
+                    return
+                password = entered
+            message = read_message(image_path, password=password)
+        except PasswordRequiredError as error:
+            messagebox.showerror("Password required", str(error))
+            return
         except (OSError, UnidentifiedImageError, SteganographyError) as error:
             messagebox.showerror("Could not read information", str(error))
+            return
+        except Exception as error:
+            messagebox.showerror(
+                "Unexpected error", f"The information could not be read.\n\n{error}"
+            )
             return
 
         self.show_read_result(image_path, message)
@@ -409,6 +418,7 @@ class SteganographyApp:
             padx=12,
             pady=7,
         ).pack(anchor="w")
+
 
 def main() -> None:
     root = tk.Tk()
